@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Storm incident print</title>
+    <link rel="icon" href="data:;base64,=" />
+  </head>
+  <body class="calcite-mode-light">
+    <calcite-shell>
+      <calcite-navigation slot="header">
+        <calcite-navigation-logo slot="logo" heading="Storm incident print" description="ArcGIS Online"></calcite-navigation-logo>
+        <calcite-button id="sign-out" slot="content-end" appearance="outline" hidden>Sign out</calcite-button>
+      </calcite-navigation>
+      <div id="sign-in-screen">
+        <h1>Storm incident print</h1>
+        <p>Sign in with an ArcGIS Online account that can access the organization's print layouts.</p>
+        <calcite-button id="sign-in">Sign in to ArcGIS Online</calcite-button>
+        <p id="auth-status" role="status" aria-live="polite"></p>
+      </div>
+      <div id="workspace" hidden>
+        <section class="sidebar" aria-label="Storm counts and print">
+          <h2>Storm incidents</h2>
+          <p>Counts reflect visible storm reports. Click a state to filter incidents and count them by county.</p>
+          <p id="count-status" role="status" aria-live="polite">Loading map...</p>
+          <p id="state-status" role="status" aria-live="polite"></p>
+          <p id="cluster-status" role="status" aria-live="polite" hidden></p>
+          <table id="counts" hidden>
+            <thead><tr><th scope="col">Storm type</th><th scope="col">Incidents</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <h2>Print</h2>
+          <p id="print-status"></p>
+          <arcgis-print id="print" reference-element="map"></arcgis-print>
+        </section>
+        <arcgis-map id="map" popup-component-enabled>
+          <arcgis-zoom slot="top-left"></arcgis-zoom>
+          <arcgis-search slot="top-right"></arcgis-search>
+          <arcgis-expand slot="top-right" aria-label="Layers">
+            <arcgis-layer-list></arcgis-layer-list>
+          </arcgis-expand>
+          <arcgis-expand slot="bottom-left" aria-label="Legend">
+            <arcgis-legend></arcgis-legend>
+          </arcgis-expand>
+          <aside id="state-summary" class="state-summary" slot="bottom-right" aria-label="Selected state summary" hidden>
+            <h2 id="state-name"></h2>
+            <p id="state-count" role="status" aria-live="polite"></p>
+            <calcite-button id="clear-state" appearance="outline" scale="s">Clear state selection</calcite-button>
+          </aside>
+        </arcgis-map>
+      </div>
+    </calcite-shell>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
