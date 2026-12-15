@@ -80,6 +80,7 @@ export function createStormMap(): { map: ArcGISMap; last24Hours: FeatureLayer; p
   // Both layers use the same live service; only the 24-hour layer has a rolling filter.
   const last24Hours = new FeatureLayer({
     url: stormReportsUrl,
+    outFields: ["INCIDENT_TYPE", "INCIDENT_CODE", "STATE", "COUNTY"],
     title: "Storm Incidents (Past 24 Hours)",
     visible: false,
     definitionExpression: last24HoursExpression(new Date()),
@@ -87,6 +88,7 @@ export function createStormMap(): { map: ArcGISMap; last24Hours: FeatureLayer; p
   });
   const pastWeek = new FeatureLayer({
     url: stormReportsUrl,
+    outFields: ["INCIDENT_TYPE", "INCIDENT_CODE", "STATE", "COUNTY"],
     title: "Storm Incidents (Past Week)",
     refreshInterval: stormRefreshIntervalMinutes,
     popupTemplate,

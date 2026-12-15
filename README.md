@@ -1,20 +1,35 @@
-# Storm incident print prototype
+# Custom print templates for ArcGIS Online
 
-Generated with `@arcgis/create` using the `js-maps-sdk-vite` template. The app uses ArcGIS Maps SDK for JavaScript map components, Calcite, TypeScript, and Vite.
+This sample uses the ArcGIS Maps SDK for JavaScript Print component to populate two custom layouts with live NOAA storm reports. Choose the national layout for a table of reports by state, or click a state and use the state layout for a county breakdown.
 
 ## Run locally
 
-1. Run `npm install` and `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`.
-2. Register `http://127.0.0.1:5173/` as an OAuth redirect URI for the supplied ArcGIS Online application ID. If you use another host or port, register that exact URL instead.
-3. Sign in with an account authorized for the shared print layouts and the configured services.
+1. Use Node.js 24 and run `npm ci` in the repository root.
+2. Register an OAuth application in your ArcGIS Online organization. Add `http://127.0.0.1:5173/` as a redirect URI. If you change the host or port, register the exact URL you use.
+3. Copy `.env.example` to `.env.local`. In PowerShell, run `Copy-Item .env.example .env.local`. Set `VITE_PORTAL_URL` to your organization URL (for example, `https://your-org.maps.arcgis.com`) and `VITE_APP_ID` to your OAuth app ID. Leave `VITE_PRINT_SERVICE_URL` blank to use the organization's print service.
+4. Run `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort` and sign in with an account that can access your layouts. See [Printing](#printing) for the required layout and text element names.
+
+Git ignores `.env.local`. Vite embeds the configured values in the browser bundle. Never put a client secret, password, or access token in these settings. Restart Vite after editing them.
+
+## Map and counts
 
 The map uses the NOAA storm reports service layer 4 directly rather than loading a web map. Both the past-week layer and the initially hidden past-24-hour layer reference this live service. The 24-hour layer filters `INCIDENT_DATETIME` to a rolling UTC window, updated every 15 minutes and when the page becomes visible; the past-week layer refreshes every 15 minutes. The browser's clock must be accurate. The app automatically counts storm reports within the current map view from visible storm-report layers, respecting layer visibility, scale and filters. Overlapping layers of the same service are deduplicated by object ID. It retrieves their `INCIDENT_TYPE`, `INCIDENT_CODE`, `STATE` and `COUNTY` attributes in batches for counts and the print legend. Counts update as the view or layer visibility changes. If the view has not loaded all relevant features, the app reports an error instead of printing incomplete counts.
 
-At scales of 1:20 million and farther out, nearby reports of the same event type are clustered using their existing symbol. Cluster symbols grow with the number of reports, with sizing adjusted for each event type and map scale; click a cluster to see its count. Event types are refreshed from the live service every 15 minutes. Zoom in to see individual reports. When printing a clustered view, the cluster symbols are captured from the map and the legend shows the visible incident symbols.
+At scales of 1:20 million and farther out, nearby reports of the same event type are clustered using their existing symbol. Cluster symbols grow with the number of reports. Click a cluster to see its count. Event types are refreshed from the live service every 15 minutes. Zoom in to see individual reports.
+
+For clustered prints, the app captures the symbols as an image. With **Advanced options → Dynamic legend** on, the app builds a legend for each visible storm layer from the incident codes in the current map view, using the same filters as the counts. Turning it off keeps the full set of storm symbols. Turning **Legend** off omits the legend. For unclustered views the print service handles the setting directly.
 
 Use the map search to find addresses and places. Search uses the ArcGIS World Geocoding Service and the signed-in account's access.
 
 Click a visible state polygon to select it. The app loads its boundary, filters the storm layer views to incidents inside it, and shows a docked summary of incidents in both the state and the current map view. The clear button restores the original layer-view filters. If the state boundaries layer is hidden or outside its visible scale range, make it visible and zoom out before selecting. Existing spatial layer-view filters must be cleared before selecting a state.
+
+## Map performance
+
+The app waits for navigation to stop, groups rapid changes into one recount, and cancels outdated queries. It reads summary attributes from the loaded layer views in batches of up to 500 records. Missing fields or incomplete batches fall back to the NOAA service. Printing stays unavailable until the app has verified the counts.
+
+Cluster layers load together in the background at national scales. The app creates them only for visible time periods and reuses them on later zooms. Selecting a state updates the cluster filters only when needed.
+
+Run `node --test tests/*.test.ts` in Node.js 24 to check the cached and fallback paths, cancellation, clustering, and print behavior.
 
 ## Printing
 
@@ -24,15 +39,13 @@ The print title follows the visible storm layers: past 24 hours or past week. If
 
 At ZIP-code scales, an Esri World Transportation overlay shows roads and highways; it can also include railroads and airports. When preserving map extent (the default), the print request preserves the on-screen visibility of this overlay and the state, county, and ZIP boundary layers even when the layout changes the output scale. Other scale-dependent layers, and prints using a manually set scale, use their configured print scales.
 
-To use a specific compatible custom print service instead of the organization's settings, create a local `.env.local` file:
+To use a compatible custom print service, set the optional override in `.env.local`.
 
 ```text
 VITE_PRINT_SERVICE_URL=https://your-server.example.com/arcgis/rest/services/YourPrintService/GPServer/Export%20Web%20Map%20Task
 ```
 
 For a custom print service, publish the same template and custom-text names described above. Restart Vite after changing configuration. The printed map's extent can differ from the on-screen extent depending on layout aspect ratio or print options.
-
-Do not put client secrets, passwords, or tokens in environment files or frontend code. The OAuth client ID is public; access is controlled by the signed-in user's privileges and resource sharing.
 
 ## Code organization
 

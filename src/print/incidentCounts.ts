@@ -66,9 +66,11 @@ export async function queryIncidentCounts(
     const query = layerView.createQuery();
     let objectIds: (string | number)[];
     if (query.geometry) {
-      const filteredIds = await layerView.queryObjectIds(query, { signal });
-      signal?.throwIfAborted();
-      const visibleIds = new Set(await layerView.queryObjectIds({ geometry, spatialRelationship: "intersects" }, { signal }));
+      const [filteredIds, inView] = await Promise.all([
+        layerView.queryObjectIds(query, { signal }),
+        layerView.queryObjectIds({ geometry, spatialRelationship: "intersects" }, { signal }),
+      ]);
+      const visibleIds = new Set(inView);
       objectIds = filteredIds.filter((id) => visibleIds.has(id));
     } else {
       query.geometry = geometry;
@@ -77,7 +79,7 @@ export async function queryIncidentCounts(
     }
     // Different visible layers can show the same report; count its service object ID once.
     const uniqueIds = objectIds.filter((id) => !featuresById.has(id));
-    const fetched = await queryIncidentAttributes(layer, uniqueIds, signal);
+    const fetched = await queryIncidentAttributes(layer, layerView, uniqueIds, signal);
     for (const feature of fetched) {
       const id: unknown = feature.attributes[layer.objectIdField];
       if (typeof id !== "string" && typeof id !== "number") {
@@ -111,23 +113,35 @@ export async function queryIncidentCounts(
 
 async function queryIncidentAttributes(
   incidentLayer: FeatureLayer,
+  layerView: FeatureLayerView,
   objectIds: readonly (string | number)[],
   signal?: AbortSignal,
 ): Promise<Graphic[]> {
   const { incidentTypeField, incidentCodeField, stateField, countyField, objectIdField } = incidentFields(incidentLayer);
 
-  // Retrieve summary and legend attributes in bounded requests without geometry.
+  const outFields = [objectIdField, incidentTypeField.name, incidentCodeField.name, stateField.name, countyField.name];
+  // Use the same layer-view snapshot that supplied the IDs. Only go back to the
+  // service for missing fields or an incomplete client batch.
+  const local = outFields.every((field) => layerView.availableFields?.includes(field));
   const features: Graphic[] = [];
   for (let offset = 0; offset < objectIds.length; offset += objectIdBatchSize) {
     signal?.throwIfAborted();
-    const query = incidentLayer.createQuery();
-    query.objectIds = objectIds.slice(offset, offset + objectIdBatchSize);
-    query.outFields = [objectIdField, incidentTypeField.name, incidentCodeField.name, stateField.name, countyField.name];
-    query.returnGeometry = false;
+    const ids = objectIds.slice(offset, offset + objectIdBatchSize);
+    const params = { objectIds: ids, outFields, returnGeometry: false };
+    if (local) {
+      const cached = await layerView.queryFeatures(params, { signal });
+      signal?.throwIfAborted();
+      if (!cached.exceededTransferLimit && cached.features.length === ids.length) {
+        features.push(...cached.features);
+        continue;
+      }
+    }
+    signal?.throwIfAborted();
+    const query = Object.assign(incidentLayer.createQuery(), params);
     const result = await incidentLayer.queryFeatures(query, { method: "post", signal });
     signal?.throwIfAborted();
     // Refuse to print a partial result if the service omits records or truncates a batch.
-    if (result.exceededTransferLimit || result.features.length !== query.objectIds.length) {
+    if (result.exceededTransferLimit || result.features.length !== ids.length) {
       throw new Error(`Unable to retrieve all visible incidents in "${incidentLayer.title}". Try again.`);
     }
     features.push(...result.features);

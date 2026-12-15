@@ -1,5 +1,36 @@
 type LegendSource = { id: string; title: string; url: string; renderer: unknown; incidentCodes: ReadonlySet<string | null> };
 
+/** The cluster screenshot has no features for the print service to query.
+ * Apply the checkbox to its legend using the report codes from the same view.
+ */
+function stormLegendRenderer(source: LegendSource, dynamic: boolean): unknown {
+  const { renderer, incidentCodes } = source;
+  if (!dynamic) return renderer;
+  if (!renderer || typeof renderer !== "object" || !("type" in renderer) || renderer.type !== "uniqueValue" ||
+      !("field1" in renderer) || renderer.field1 !== "INCIDENT_CODE" ||
+      !("uniqueValueInfos" in renderer) || !Array.isArray(renderer.uniqueValueInfos)) {
+    throw new Error(`The legend renderer for "${source.title}" is unsupported.`);
+  }
+  const infos: unknown[] = renderer.uniqueValueInfos;
+  const visibleInfos = infos.filter((info): info is { value: string } =>
+    !!info && typeof info === "object" && "value" in info &&
+    typeof info.value === "string" && incidentCodes.has(info.value));
+  const matched = new Set(visibleInfos.map((info) => info.value));
+  const unknown = [...incidentCodes].some((code) => code === null || !matched.has(code));
+  if (unknown && !("defaultSymbol" in renderer && renderer.defaultSymbol)) {
+    throw new Error(`The legend for "${source.title}" has no symbol for an incident type.`);
+  }
+  const result: Record<string, unknown> = { ...renderer, uniqueValueInfos: visibleInfos };
+  // SDK 5.2 serializes the same classes twice. A reader that prefers groups
+  // would otherwise restore all the excluded symbols from the original list.
+  delete result.uniqueValueGroups;
+  if (!unknown) {
+    delete result.defaultSymbol;
+    delete result.defaultLabel;
+  }
+  return result;
+}
+
 /** Replace clustered feature layers with their on-screen rendering in a print request. */
 export function replaceClusterLayers(
   query: Record<string, unknown> | URLSearchParams,
@@ -7,6 +38,7 @@ export function replaceClusterLayers(
   extent: object,
   dataUrl: string,
   legendSources: readonly LegendSource[],
+  dynamicLegendEnabled?: boolean | null,
 ): void {
   const value = query instanceof URLSearchParams ? query.get("Web_Map_as_JSON") : query.Web_Map_as_JSON;
   if (typeof value !== "string") throw new Error("The print map JSON is unavailable for clustering.");
@@ -30,40 +62,32 @@ export function replaceClusterLayers(
       typeof webMap.layoutOptions.legendOptions === "object" &&
       "operationalLayers" in webMap.layoutOptions.legendOptions &&
       Array.isArray(webMap.layoutOptions.legendOptions.operationalLayers)) {
-    const legendLayers: unknown[] = webMap.layoutOptions.legendOptions.operationalLayers;
+    const legendLayers: unknown[] = webMap.layoutOptions.legendOptions.operationalLayers.filter(
+      (entry: unknown) => !isCluster(entry),
+    );
+    webMap.layoutOptions.legendOptions.operationalLayers = legendLayers;
     for (const source of legendSources) {
-      if (!source.incidentCodes.size) continue;
+      const legendIndex = legendLayers.findIndex((entry) =>
+        !!entry && typeof entry === "object" && "id" in entry && entry.id === source.id);
+      const existing = legendLayers[legendIndex];
+      const dynamic = dynamicLegendEnabled ?? (!!existing && typeof existing === "object" &&
+        "dynamicLegend" in existing && existing.dynamicLegend === true);
+      if (dynamic && !source.incidentCodes.size) {
+        if (legendIndex >= 0) legendLayers.splice(legendIndex, 1);
+        continue;
+      }
       const index = layers.findIndex((layer) =>
         !!layer && typeof layer === "object" && "id" in layer && layer.id === source.id);
       if (index < 0) throw new Error(`The legend layer for "${source.title}" is unavailable in the print map.`);
-      const renderer = source.renderer;
-      if (!renderer || typeof renderer !== "object" || !("type" in renderer) || renderer.type !== "uniqueValue" ||
-          !("field1" in renderer) || renderer.field1 !== "INCIDENT_CODE" ||
-          !("uniqueValueInfos" in renderer) || !Array.isArray(renderer.uniqueValueInfos)) {
-        throw new Error(`The legend renderer for "${source.title}" is unsupported.`);
-      }
-      const infos: unknown[] = renderer.uniqueValueInfos;
-      const visibleInfos = infos.filter((info): info is { value: string } =>
-        !!info && typeof info === "object" && "value" in info &&
-        typeof info.value === "string" && source.incidentCodes.has(info.value));
-      const matchedCodes = new Set(visibleInfos.map((info) => info.value));
-      const hasUnknown = [...source.incidentCodes].some((code) => code === null || !matchedCodes.has(code));
-      if (hasUnknown && !("defaultSymbol" in renderer && renderer.defaultSymbol)) {
-        throw new Error(`The legend for "${source.title}" has no symbol for an incident type.`);
-      }
-      const legendRenderer: Record<string, unknown> = { ...renderer, uniqueValueInfos: visibleInfos };
-      if (!hasUnknown) {
-        delete legendRenderer.defaultSymbol;
-        delete legendRenderer.defaultLabel;
-      }
+      const legendRenderer = stormLegendRenderer(source, dynamic);
       // Keep the layer visible to the legend but draw no individual reports over the cluster image.
       layers[index] = {
         id: source.id, title: source.title, url: source.url, layerType: "ArcGISFeatureLayer",
         opacity: 1, visibility: true,
         layerDefinition: { definitionExpression: "1=0", drawingInfo: { renderer: legendRenderer } },
       };
-      const existing = legendLayers.find((entry) =>
-        !!entry && typeof entry === "object" && "id" in entry && entry.id === source.id);
+      // This legend-only layer draws zero points (1=0). Server-side filtering
+      // would remove every symbol. Its renderer already reflects the checkbox.
       if (existing && typeof existing === "object") {
         Object.assign(existing, { dynamicLegend: false });
       } else {

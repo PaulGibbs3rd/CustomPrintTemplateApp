@@ -31,16 +31,16 @@ import { isBoundaryLayer, preserveBoundaryVisibility } from "./print/boundaryPri
 import { replaceClusterLayers } from "./print/clusterPrint";
 import { formatCountyText, formatIncidentTextElements, isStormReportsLayer, queryIncidentCounts, type CountRow } from "./print/incidentCounts";
 import { layoutTextValues, updateLayoutElements } from "./print/layoutText";
-import { validateStatePrint } from "./print/printValidation";
+import { isMapExport, validateStatePrint } from "./print/printValidation";
 import { stormTitle, visibleStormPeriod, type StormPeriod } from "./print/stateTitle";
 
-// The optional URL overrides the organization's print service.
-const portalUrl = "<your-portal-url>";
+const portalUrl = import.meta.env.VITE_PORTAL_URL?.trim().replace(/\/+$/, "");
+const appId = import.meta.env.VITE_APP_ID?.trim();
 const nationalLayoutName = "Storm Reports National";
 const stateLayoutName = "Storm Reports State";
 const printServiceUrl = import.meta.env.VITE_PRINT_SERVICE_URL?.trim();
 
-configureOAuth({ portalUrl, appId: "<your-app-id>" });
+if (portalUrl && appId) configureOAuth({ portalUrl, appId });
 
 function required<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -71,7 +71,9 @@ const titleStates = new Map<string, string>();
 type StormLayerView = { layer: FeatureLayer; layerView: FeatureLayerView };
 // Incremented whenever the map changes so an older asynchronous count cannot replace a newer one.
 let requestVersion = 0;
-let countController: AbortController | undefined;
+let countTimer: number | undefined;
+let countRequest: AbortController | undefined;
+let selectingState = false;
 let printText: (ReturnType<typeof formatIncidentTextElements> & { countyCount: string }) | null = null;
 let printIncidentCodes: ReadonlyMap<string, ReadonlySet<string | null>> | null = null;
 let selectedState: { name: string } | null = null;
@@ -83,12 +85,10 @@ let stormClustering: Awaited<ReturnType<typeof setupStormClustering>> | undefine
 esriConfig.request.interceptors.push({
   urls: /\/(?:submitJob|execute)$/i,
   before: async ({ requestOptions }) => {
-    if (!requestOptions.query) return;
+    if (!requestOptions.query || !isMapExport(requestOptions.query)) return;
     try {
       validateStatePrint(requestOptions.query, layoutItemIds.get(stateLayoutName), stateLayoutName, !!selectedState, !!printText);
-      if (!printElement.templateOptions?.scaleEnabled && (requestOptions.query instanceof URLSearchParams
-        ? requestOptions.query.has("Web_Map_as_JSON")
-        : requestOptions.query.Web_Map_as_JSON != null)) {
+      if (!printElement.templateOptions?.scaleEnabled) {
         const view = mapElement.view;
         if (!view?.map) throw new Error("The map view is unavailable for printing.");
         const visibility = new Map<string, boolean>();
@@ -109,11 +109,11 @@ esriConfig.request.interceptors.push({
         preserveBoundaryVisibility(requestOptions.query, visibility);
       }
       const clusterLayers = stormClustering?.visibleLayers() ?? [];
-      if (clusterLayers.length && (requestOptions.query instanceof URLSearchParams
-        ? requestOptions.query.has("Web_Map_as_JSON")
-        : requestOptions.query.Web_Map_as_JSON != null)) {
+      if (clusterLayers.length) {
         const view = mapElement.view;
         if (!view?.ready) throw new Error("The map view is unavailable for printing.");
+        // Capture the selected template's advanced settings before taking the screenshot.
+        const { legendEnabled, dynamicLegendEnabled } = printElement.templateOptions ?? {};
         const version = requestVersion;
         const ids = new Set(clusterLayers.map((layer) => layer.id));
         await reactiveUtils.whenOnce(
@@ -135,15 +135,15 @@ esriConfig.request.interceptors.push({
           throw new Error("The map changed while preparing the clustered print. Try again.");
         }
         if (!printIncidentCodes || !stormTimeLayers) throw new Error("Storm legend data is unavailable for printing.");
-        const sources = (printElement.templateOptions?.legendEnabled ? [stormTimeLayers.last24Hours, stormTimeLayers.pastWeek] : [])
-          .filter((layer) => layer.visible)
+        const sources = (legendEnabled ? [stormTimeLayers.last24Hours, stormTimeLayers.pastWeek] : [])
+          .filter((layer) => layer.visible && layer.legendEnabled)
           .map((layer) => {
             if (!layer.url || !layer.title || !layer.renderer) throw new Error(`The storm legend is unavailable.`);
             const incidentCodes = printIncidentCodes?.get(layer.id);
             if (!incidentCodes) throw new Error(`The legend for "${layer.title}" is unavailable.`);
             return { id: layer.id, title: layer.title, url: `${layer.url}/${layer.layerId}`, renderer: layer.renderer.toJSON(), incidentCodes };
           });
-        replaceClusterLayers(requestOptions.query, ids, extent, screenshot.dataUrl, sources);
+        replaceClusterLayers(requestOptions.query, ids, extent, screenshot.dataUrl, sources, dynamicLegendEnabled);
       }
     } catch (error) {
       stateStatus.textContent = message(error);
@@ -160,10 +160,12 @@ function message(error: unknown): string {
 function invalidate(text: string): void {
   // Hide printing until counts for the current view are ready, rather than reuse stale text.
   requestVersion++;
-  countController?.abort();
-  countController = undefined;
-  countStatus.textContent = text;
-  if (selectedState) stateCount.textContent = text;
+  window.clearTimeout(countTimer);
+  countRequest?.abort();
+  countRequest = undefined;
+  if (countStatus.textContent !== text) countStatus.textContent = text;
+  if (selectedState && stateCount.textContent !== text) stateCount.textContent = text;
+  if (!printText && printElement.hidden) return;
   table.hidden = true;
   printText = null;
   printIncidentCodes = null;
@@ -211,7 +213,15 @@ function updatePrintText(typeRows: readonly CountRow[], stateRows: readonly Coun
   updateItemText();
 }
 
-async function updateCounts(stormLayers: readonly StormLayerView[]): Promise<void> {
+function scheduleCounts(stormLayers: readonly StormLayerView[]): void {
+  if (selectingState) return;
+  invalidate("Waiting for the map to finish updating...");
+  if (!mapElement.view?.stationary) return;
+  // Let the view and its layers settle before starting one count for this change.
+  countTimer = window.setTimeout(() => { void updateCounts(stormLayers, true); }, 120);
+}
+
+async function updateCounts(stormLayers: readonly StormLayerView[], allowStartupDelay: boolean): Promise<void> {
   const view = mapElement.view;
   const visibleLayers = stormLayers.filter(({ layer, layerView }) =>
     visibilityState(layer).every(Boolean) && layerView.visible && layerView.visibleAtCurrentScale,
@@ -220,7 +230,6 @@ async function updateCounts(stormLayers: readonly StormLayerView[]): Promise<voi
     visibleLayers.some(({ layer }) => layer === stormTimeLayers?.pastWeek),
     visibleLayers.some(({ layer }) => layer === stormTimeLayers?.last24Hours),
   );
-  invalidate("Waiting for the map to finish updating...");
   if (!view?.stationary || !view.visibleArea) return;
   if (!visibleLayers.length) {
     countStatus.textContent = "Turn on a storm reports layer in the map to calculate counts.";
@@ -228,10 +237,17 @@ async function updateCounts(stormLayers: readonly StormLayerView[]): Promise<voi
     return;
   }
   if (visibleLayers.some(({ layerView }) => layerView.dataUpdating)) return;
+  // The first layer view can exist before its first data request has started.
+  // The watcher reschedules immediately when data arrives. If it never arrives,
+  // allow the normal completeness check to report a real failure.
+  if (allowStartupDelay && visibleLayers.some(({ layerView }) => !layerView.hasAllFeaturesInView)) {
+    countTimer = window.setTimeout(() => { void updateCounts(stormLayers, false); }, 1500);
+    return;
+  }
 
   const version = requestVersion;
   const controller = new AbortController();
-  countController = controller;
+  countRequest = controller;
   // Snapshot the visible polygon; discard the result if the map changes during the query.
   const geometry = view.visibleArea.clone();
   countStatus.textContent = "Counting visible incidents by storm type and state...";
@@ -247,7 +263,8 @@ async function updateCounts(stormLayers: readonly StormLayerView[]): Promise<voi
       row.insertCell().textContent = String(count);
     }
     table.hidden = false;
-    countStatus.textContent = `${counts.total.toLocaleString()} visible incidents across ${counts.stateRows.length} state abbreviations.`;
+    const stateTotal = counts.stateRows.length;
+    countStatus.textContent = `${counts.total.toLocaleString()} visible incidents across ${stateTotal} ${stateTotal === 1 ? "state" : "states"}.`;
     if (selectedState) {
       stateCount.textContent = `${counts.total.toLocaleString()} visible incidents across ${counts.countyRows.length} counties.`;
     }
@@ -260,7 +277,7 @@ async function updateCounts(stormLayers: readonly StormLayerView[]): Promise<voi
       console.error("Incident count failed", error);
     }
   } finally {
-    if (countController === controller) countController = undefined;
+    if (countRequest === controller) countRequest = undefined;
   }
 }
 
@@ -296,7 +313,7 @@ async function watchStormLayers(map: ArcGISMap): Promise<void> {
     return { layer, layerView };
   }));
   if (!stormTimeLayers) throw new Error("Storm layers are unavailable for clustering.");
-  stormClustering = await setupStormClustering(
+  stormClustering = setupStormClustering(
     view, stormLayers, stormTimeLayers.pastWeek,
     (error) => {
       clusterStatus.textContent = `Unable to cluster storm reports: ${message(error)}. Showing individual reports.`;
@@ -309,17 +326,24 @@ async function watchStormLayers(map: ArcGISMap): Promise<void> {
     },
   );
   window.setInterval(() => { void stormClustering?.refresh(); }, stormRefreshIntervalMinutes * 60_000);
-  // Recount when the visible area, layer visibility, filters, or layer-view loading state changes.
+  // While navigating, invalidate once. Observe scalar viewport values at rest so
+  // new JSON objects for the same viewport don't trigger another count.
   reactiveUtils.watch(
-    () => [
-      view.stationary, view.visibleArea?.toJSON(), view.scale,
-      ...stormLayers.flatMap(({ layer, layerView }) => [
-        layer.definitionExpression, ...visibilityState(layer), layerView.visible,
-        layerView.visibleAtCurrentScale, layerView.dataUpdating,
-        layerView.hasAllFeaturesInView, layerView.filter?.toJSON(),
-      ]),
-    ],
-    () => { void updateCounts(stormLayers); },
+    () => {
+      if (!view.stationary) return null;
+      const extent = view.extent;
+      return [
+        extent?.xmin, extent?.ymin, extent?.xmax, extent?.ymax, view.rotation, view.scale,
+        !!view.visibleArea,
+        ...stormLayers.flatMap(({ layer, layerView }) => {
+          const visible = visibilityState(layer).every(Boolean) && layerView.visible && layerView.visibleAtCurrentScale;
+          return visible
+            ? [layer.id, layer.definitionExpression, layerView.dataUpdating, layerView.hasAllFeaturesInView, layerView.filter]
+            : [layer.id, false];
+        }),
+      ];
+    },
+    () => scheduleCounts(stormLayers),
     { initial: true },
   );
   await setupStateSelection(map, stormLayers);
@@ -352,6 +376,7 @@ async function setupStateSelection(
   }
   clearStateButton.addEventListener("click", () => {
     selectionVersion++;
+    selectingState = false;
     invalidate("Clearing state selection...");
     if (originalFilters) {
       stormLayers.forEach(({ layerView }, index) => { layerView.filter = originalFilters![index]; });
@@ -363,28 +388,37 @@ async function setupStateSelection(
     stateSummary.hidden = true;
     updateItemText();
     stateStatus.textContent = "State selection cleared. Click a visible state to select it again.";
-    void updateCounts(stormLayers);
+    scheduleCounts(stormLayers);
   });
 
   mapElement.addEventListener("arcgisViewClick", async (event) => {
     const version = ++selectionVersion;
-    let invalidated = false;
+    // A second click supersedes any state boundary still in flight.
+    let invalidated = selectingState;
     try {
       const hit = await view.hitTest(event.detail, { include: states });
       if (version !== selectionVersion) return;
       const result = hit.results.find((item) => item.type === "graphic" && item.graphic.layer === states);
       if (!result || result.type !== "graphic") {
-        if (!printText) void updateCounts(stormLayers);
+        if (invalidated) {
+          selectingState = false;
+          scheduleCounts(stormLayers);
+        }
         return;
       }
       const objectId = result.graphic.getObjectId();
       if (objectId == null) throw new Error("The selected state has no object ID.");
+      selectingState = true;
       invalidate("Loading state boundary...");
       invalidated = true;
       const query = states.createQuery();
       query.objectIds = [objectId];
       query.outFields = [states.objectIdField, "NAME"];
       query.returnGeometry = true;
+      // Avoid copying a multi-megabyte coastline into every filter and query.
+      // The state layer stops drawing at 1:1,500,000 (~397 m per pixel).
+      query.outSpatialReference = view.spatialReference;
+      if (view.spatialReference.isWebMercator) query.maxAllowableOffset = 20;
       const response = await states.queryFeatures(query);
       if (version !== selectionVersion) return;
       const feature = response.features[0];
@@ -412,24 +446,26 @@ async function setupStateSelection(
       highlight = statesView.highlight(objectId);
       stormLayers.forEach(({ layerView }, index) => { layerView.filter = stateFilters[index]; });
       stateStatus.textContent = "Showing storm reports within the selected state and map view.";
-      void updateCounts(stormLayers);
+      selectingState = false;
+      scheduleCounts(stormLayers);
     } catch (error) {
       if (version !== selectionVersion) return;
       stateStatus.textContent = `Unable to select state: ${message(error)}`;
       console.error("State selection failed", error);
-      if (invalidated) void updateCounts(stormLayers);
+      selectingState = false;
+      if (invalidated) scheduleCounts(stormLayers);
     }
   });
 }
 
 async function openMap(): Promise<void> {
+  printElement.hidden = true;
   signInScreen.hidden = true;
   workspace.hidden = false;
   signOut.hidden = false;
   let portal: Portal | undefined;
   if (printServiceUrl) {
     printElement.printServiceUrl = printServiceUrl;
-    printElement.hidden = true;
     printStatus.textContent = `Select ${nationalLayoutName} or ${stateLayoutName} in the print component. Confirm the layouts and text elements exist on the print service.`;
   } else {
     portal = new Portal({ url: portalUrl, authMode: "immediate" });
@@ -543,4 +579,9 @@ async function restoreSession(): Promise<void> {
   await openMap();
 }
 
-void restoreSession();
+if (portalUrl && appId) {
+  void restoreSession();
+} else {
+  signIn.disabled = true;
+  authStatus.textContent = "Set VITE_PORTAL_URL and VITE_APP_ID in .env.local, then restart Vite. See .env.example for the settings.";
+}

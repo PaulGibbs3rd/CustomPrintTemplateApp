@@ -4,7 +4,7 @@ import { isBoundaryLayer, preserveBoundaryVisibility } from "../src/print/bounda
 import { replaceClusterLayers } from "../src/print/clusterPrint.ts";
 import { aggregateIncidentCounts, formatCountyText, formatIncidentTextElements, isStormReportsLayer, queryIncidentCounts } from "../src/print/incidentCounts.ts";
 import { layoutTextValues, updateLayoutElements } from "../src/print/layoutText.ts";
-import { validateStatePrint } from "../src/print/printValidation.ts";
+import { isMapExport, validateStatePrint } from "../src/print/printValidation.ts";
 import { stateTitle, stormTitle, visibleStormPeriod } from "../src/print/stateTitle.ts";
 
 test("identifies demographic boundary layers by service and layer ID", () => {
@@ -303,16 +303,27 @@ test("updates only existing layout elements and keeps unchanged options stable",
   assert.strictEqual(updateLayoutElements(updated, texts, "24-hours", "Idaho", "Idaho"), updated);
 });
 
+test("allows the SDK to fetch state layout text fields before a state or counts are ready", () => {
+  const id = "state-layout-id";
+  const metadata = { Layout_Item_ID: JSON.stringify({ id }) };
+  for (const query of [metadata, new URLSearchParams(metadata)]) {
+    assert.equal(isMapExport(query), false);
+    assert.doesNotThrow(() => validateStatePrint(query, id, "Storm Reports State", false, true));
+    assert.doesNotThrow(() => validateStatePrint(query, id, "Storm Reports State", true, false));
+  }
+});
+
 test("prevents state exports without a selected state and current counts", () => {
   const id = "state-layout-id";
-  const portalQuery = { Layout_Item_ID: JSON.stringify({ id }) };
-  const serviceQuery = { Layout_Template: "Storm Reports State" };
-  for (const query of [portalQuery, serviceQuery, new URLSearchParams(serviceQuery)]) {
+  const portalQuery = { Layout_Item_ID: JSON.stringify({ id }), Web_Map_as_JSON: "{}" };
+  const serviceQuery = { Layout_Template: "Storm Reports State", Web_Map_as_JSON: "{}" };
+  for (const query of [portalQuery, new URLSearchParams(portalQuery), serviceQuery, new URLSearchParams(serviceQuery)]) {
+    assert.equal(isMapExport(query), true);
     assert.throws(() => validateStatePrint(query, id, "Storm Reports State", false, true), /Select a state/);
     assert.throws(() => validateStatePrint(query, id, "Storm Reports State", true, false), /Wait for/);
     assert.doesNotThrow(() => validateStatePrint(query, id, "Storm Reports State", true, true));
   }
-  assert.doesNotThrow(() => validateStatePrint({ Layout_Template: "Storm Reports National" }, id, "Storm Reports State", false, true));
+  assert.doesNotThrow(() => validateStatePrint({ Layout_Template: "Storm Reports National", Web_Map_as_JSON: "{}" }, id, "Storm Reports State", false, true));
 });
 
 test("adds, replaces and removes a state suffix without overwriting an edited title", () => {

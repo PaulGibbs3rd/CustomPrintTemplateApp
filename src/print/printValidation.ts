@@ -1,4 +1,9 @@
-/** Reject state-layout exports until a state and its current counts are available. */
+/** The layout metadata task also sends Layout_Item_ID to /execute, without a map. */
+export function isMapExport(query: Record<string, unknown> | URLSearchParams): boolean {
+  return query instanceof URLSearchParams ? query.has("Web_Map_as_JSON") : query.Web_Map_as_JSON != null;
+}
+
+/** Skip metadata requests and reject state exports without a selection or current counts. */
 export function validateStatePrint(
   query: Record<string, unknown> | URLSearchParams,
   stateLayoutId: string | undefined,
@@ -6,6 +11,7 @@ export function validateStatePrint(
   hasState: boolean,
   hasCounts: boolean,
 ): void {
+  if (!isMapExport(query)) return;
   const value = (name: string): unknown => query instanceof URLSearchParams ? query.get(name) : query[name];
   const itemValue = value("Layout_Item_ID");
   let itemId: unknown;

@@ -20,6 +20,7 @@ html, body {
 
 #workspace {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr);
   height: 100%;
 }
@@ -58,6 +59,7 @@ arcgis-map {
 }
 
 .state-summary p {
+  min-height: 2lh;
   margin: 0 0 0.75rem;
 }
 
