@@ -35,12 +35,12 @@ import { validateStatePrint } from "./print/printValidation";
 import { stormTitle, visibleStormPeriod, type StormPeriod } from "./print/stateTitle";
 
 // The optional URL overrides the organization's print service.
-const portalUrl = "https://essorg.maps.arcgis.com";
+const portalUrl = "<your-portal-url>";
 const nationalLayoutName = "Storm Reports National";
 const stateLayoutName = "Storm Reports State";
 const printServiceUrl = import.meta.env.VITE_PRINT_SERVICE_URL?.trim();
 
-configureOAuth({ portalUrl, appId: "a0e5NVxRhyGbfbuI" });
+configureOAuth({ portalUrl, appId: "<your-app-id>" });
 
 function required<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
